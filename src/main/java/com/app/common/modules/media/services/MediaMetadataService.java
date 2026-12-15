@@ -2,6 +2,7 @@ package com.app.common.modules.media.services;
 
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 
 import org.springframework.stereotype.Service;
@@ -23,26 +24,42 @@ public class MediaMetadataService {
         this.videoReader = videoReader;
     }
 
+    public int readImageRotationDegrees(Path filePath) {
+        return imageReader.readRotationDegrees(filePath);
+    }
+
+    public int readVideoRotationDegrees(Path filePath) {
+        return videoReader.readRotationDegrees(filePath);
+    }
+
     public Optional<GpsCoordinate> readGps(Path filePath, String type) {
-        return switch (type) {
-            case "image" -> imageReader.readGps(filePath);
-            case "video", "IMP" -> videoReader.readGps(filePath);
-            default -> Optional.empty();
-        };
+        if ("image".equals(type)) {
+            return imageReader.readGps(filePath);
+        }
+        if (isVideoType(type) || isM4aAudio(filePath, type)) {
+            return videoReader.readGps(filePath);
+        }
+        return Optional.empty();
     }
 
     public List<GpsPoint> readGpsTimeline(Path filePath, String type) {
-        if (isVideo(type)) {
+        if (isVideoType(type) || isM4aAudio(filePath, type)) {
             return videoReader.readGpsTimeline(filePath);
         }
         return List.of();
     }
 
-    private boolean isVideo(String type) {
+    private boolean isVideoType(String type) {
         if (type == null) return false;
         return switch (type) {
-            case "video", "IMP" -> true;
+            case "video", "IMP", "SOS" -> true;
             default -> false;
         };
+    }
+
+    private boolean isM4aAudio(Path filePath, String type) {
+        return "audio".equals(type)
+                && filePath.getFileName().toString()
+                        .toLowerCase(Locale.ROOT).endsWith(".m4a");
     }
 }

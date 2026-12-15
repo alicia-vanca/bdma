@@ -13,6 +13,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Queue;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import com.app.auth.login.controllers.LoginController;
 import com.app.common.definitions.enums.DeviceEventType;
 import com.app.common.definitions.enums.DeviceStatus;
@@ -204,7 +205,7 @@ public class AdminLayoutController extends BaseLayoutController {
     private GuestDashboardController guestDashboardController;
     private PreLoginSettingsPopupHelper settingsPopupHelper;
     private final Map<String, Alert> activeAlertsByHardwareId = new HashMap<>();
-    private final Set<String> pendingStorageSyncs = new HashSet<>();
+    private final Set<String> pendingStorageSyncs = ConcurrentHashMap.newKeySet();
     private final Queue<FailureSummaryRequestedEvent> pendingFailureSummaries = new ArrayDeque<>();
     private boolean failureSummaryVisible;
     private boolean shouldShowPendingValidateDevice = true;
@@ -926,6 +927,11 @@ public class AdminLayoutController extends BaseLayoutController {
         }
     }
 
+    public void cancelQueuedDeviceSync(String cameraId) {
+        pendingStorageSyncs.remove(cameraId);
+        deviceSyncQueue.removeQueued(cameraId);
+    }
+
     // Auto-sync device without confirmation dialog
     public void registerDeviceForSync(String cameraId) {
         Optional<ValidatedDevice> savedDevice = deviceValidationService.findValidatedDevice(cameraId);
@@ -1214,7 +1220,7 @@ public class AdminLayoutController extends BaseLayoutController {
             // Continue pending devices
             log.debug("Sync drive recovered, continuing {} pending device(s)", pendingStorageSyncs.size());
             Set<String> toRetry = new HashSet<>(pendingStorageSyncs);
-            pendingStorageSyncs.clear();
+            pendingStorageSyncs.removeAll(toRetry);
             Platform.runLater(() -> toRetry.forEach(this::registerDeviceForSync));
         }
     }

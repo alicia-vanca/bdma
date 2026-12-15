@@ -57,7 +57,6 @@ public class FolderSecurityService {
     private static final String ICACLS_GRANT_REPLACE = "/grant:r";
     private static final String ICACLS_REMOVE_DENY = "/remove:d";
     private static final String ICACLS_PRIVATE_DIRECTORY_ACCESS = "(OI)(CI)(M)";
-    private static final int ACL_REPAIR_CANCELLED = 10;
     private static final int ACL_REPAIR_INVALID_PATH = 11;
     private static final int ACL_REPAIR_OWNERSHIP_FAILED = 12;
     private static final int ACL_REPAIR_ACL_FAILED = 13;
@@ -543,7 +542,7 @@ public class FolderSecurityService {
             RepairResult result = javaFxAvailable
                     ? runElevatedRepairWithProgress(repairOperation)
                     : repairOperation.get();
-            if (result.exitCode() != ACL_REPAIR_CANCELLED) {
+            if (result.exitCode() != WindowsCommandService.ELEVATION_CANCELLED_EXIT_CODE) {
                 return result;
             }
 
@@ -700,51 +699,42 @@ public class FolderSecurityService {
     }
 
     private static RepairResult executeAclRepair(Path repairPath, boolean recursiveRepair) {
-        log.info("[acl-repair] Starting elevated repair for {}", repairPath);
-        try {
-            CommandResult result = WINDOWS_COMMAND_SERVICE.runElevatedPowerShell(
-                    buildAclRepairScript(repairPath, recursiveRepair));
-            if (result.exitCode() == 0) {
-                log.info("[acl-repair] Elevated repair succeeded for {}", repairPath);
-            } else if (result.exitCode() == ACL_REPAIR_CANCELLED) {
-                log.info("[acl-repair] UAC denied for {}", repairPath);
-            } else {
-                log.warn("[acl-repair] Elevated repair failed for {} with exit code {}: {}",
-                        repairPath, result.exitCode(), result.output());
-            }
-            return new RepairResult(result.exitCode(), result.output());
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            log.warn("[acl-repair] Elevated repair interrupted for {}", repairPath);
-            return new RepairResult(ACL_REPAIR_INTERRUPTED, "ACL repair interrupted");
-        } catch (IOException e) {
-            log.warn("[acl-repair] Could not start elevated repair for {}: {}", repairPath, e.getMessage());
-            return new RepairResult(ACL_REPAIR_ACL_FAILED, e.getMessage());
-        }
+        return executeElevatedRepair(
+                repairPath,
+                "[acl-repair]",
+                "ACL repair",
+                buildAclRepairScript(repairPath, recursiveRepair));
     }
 
     private static RepairResult executePrivateDirectoryAclRepair(Path repairPath) {
-        log.info("[private-acl-repair] Starting elevated repair for {}", repairPath);
+        return executeElevatedRepair(
+                repairPath,
+                "[private-acl-repair]",
+                "Private ACL repair",
+                buildPrivateDirectoryAclRepairScript(repairPath));
+    }
+
+    private static RepairResult executeElevatedRepair(
+            Path repairPath,
+            String logPrefix,
+            String operationName,
+            String script) {
+        log.info("{} Starting elevated repair for {}", logPrefix, repairPath);
         try {
-            CommandResult result = WINDOWS_COMMAND_SERVICE.runElevatedPowerShell(
-                    buildPrivateDirectoryAclRepairScript(repairPath));
+            CommandResult result = WINDOWS_COMMAND_SERVICE.runElevatedPowerShell(script);
             if (result.exitCode() == 0) {
-                log.info("[private-acl-repair] Elevated repair succeeded for {}", repairPath);
-            } else if (result.exitCode() == ACL_REPAIR_CANCELLED) {
-                log.info("[private-acl-repair] UAC denied for {}", repairPath);
+                log.info("{} Elevated repair succeeded for {}", logPrefix, repairPath);
+            } else if (result.exitCode() == WindowsCommandService.ELEVATION_CANCELLED_EXIT_CODE) {
+                log.info("{} UAC denied for {}", logPrefix, repairPath);
             } else {
-                log.warn("[private-acl-repair] Elevated repair failed for {} with exit code {}: {}",
-                        repairPath, result.exitCode(), result.output());
+                log.warn("{} Elevated repair failed for {} with exit code {}: {}",
+                        logPrefix, repairPath, result.exitCode(), result.output());
             }
             return new RepairResult(result.exitCode(), result.output());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            log.warn("[private-acl-repair] Elevated repair interrupted for {}", repairPath);
-            return new RepairResult(ACL_REPAIR_INTERRUPTED, "Private ACL repair interrupted");
-        } catch (IOException e) {
-            log.warn("[private-acl-repair] Could not start elevated repair for {}: {}",
-                    repairPath, e.getMessage());
-            return new RepairResult(ACL_REPAIR_ACL_FAILED, e.getMessage());
+            log.warn("{} Elevated repair interrupted for {}", logPrefix, repairPath);
+            return new RepairResult(ACL_REPAIR_INTERRUPTED, operationName + " interrupted");
         }
     }
 

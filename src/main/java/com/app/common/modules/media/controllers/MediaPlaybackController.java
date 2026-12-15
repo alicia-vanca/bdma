@@ -4,7 +4,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.function.DoubleConsumer;
-import java.util.regex.Pattern;
 import java.util.function.Predicate;
 
 import org.slf4j.Logger;
@@ -16,6 +15,7 @@ import com.app.common.helpers.CssLoader;
 import com.app.common.helpers.NativeRuntimePathResolver;
 import com.sun.jna.NativeLibrary;
 
+import javafx.animation.AnimationTimer;
 import javafx.application.Platform;
 import javafx.geometry.Bounds;
 import javafx.scene.Node;
@@ -34,8 +34,6 @@ import javafx.stage.Popup;
 import uk.co.caprica.vlcj.binding.lib.LibC;
 import uk.co.caprica.vlcj.factory.MediaPlayerFactory;
 import uk.co.caprica.vlcj.factory.discovery.NativeDiscovery;
-import uk.co.caprica.vlcj.log.LogLevel;
-import uk.co.caprica.vlcj.log.NativeLog;
 import uk.co.caprica.vlcj.javafx.videosurface.ImageViewVideoSurface;
 import uk.co.caprica.vlcj.player.base.MediaPlayer;
 import uk.co.caprica.vlcj.player.base.MediaPlayerEventAdapter;
@@ -49,13 +47,6 @@ final class MediaPlaybackController {
     private static final Logger log = LoggerFactory.getLogger(MediaPlaybackController.class);
     private static final long END_TOLERANCE_MILLIS = 100;
     private static final String LIBVLC_LIBRARY_NAME = "libvlc";
-    private static final String VLC_MAIN_MODULE = "main";
-    private static final Pattern UNSUPPORTED_OPTION_ERROR_PATTERN = Pattern.compile(
-            "^option (?:marq|logo|amem)-\\S+ does not exist$");
-    private static final String NATIVE_LOG_FORMAT_FAILURE = "Failed to format native log message";
-    private static final String MISSING_QUIET_OPTION_ERROR = "option quiet does not exist";
-    private static final String SET_ON_TOP_ERROR = "Failed to set on top";
-    private static final String BUFFER_DEADLOCK_ERROR = "buffer deadlock prevented";
 
     private final VBox videoPane;
     private final StackPane videoContentPane;
@@ -71,6 +62,12 @@ final class MediaPlaybackController {
     private final Label detailDimension;
     private final Predicate<String> isAudio;
     private final DoubleConsumer onPlaybackTimeChanged;
+    private final AnimationTimer playbackPositionTimer = new AnimationTimer() {
+        @Override
+        public void handle(long now) {
+            renderInterpolatedPlaybackPosition();
+        }
+    };
 
     private boolean sliderDragging;
     private boolean directSliderSeek;
@@ -80,15 +77,19 @@ final class MediaPlaybackController {
     private boolean seekingAwayFromEnd;
     private Long pendingSeekAfterStartMillis;
     private double lastAudibleVolume = 1.0;
+    private double playbackRate = 1.0;
     private long currentMillis;
     private long totalMillis;
+    private long playbackSampleNanos;
+    private Long pendingSeekTargetMillis;
+    private long pendingSeekOriginMillis;
+    private int videoRotationDegrees;
     private Popup seekTooltip;
     private Popup volumeTooltip;
     private Label seekTooltipLabel;
     private Label volumeTooltipLabel;
     private MediaPlayerFactory mediaPlayerFactory;
     private EmbeddedMediaPlayer mediaPlayer;
-    private NativeLog nativeLog;
 
     record PlaybackControllerDependencies(
             VBox videoPane,
@@ -136,6 +137,7 @@ final class MediaPlaybackController {
         attachPlaybackKeyboardShortcuts();
         videoImageView.setOnMouseClicked(e -> togglePlayback());
         resetPlaybackUi();
+        playbackPositionTimer.start();
     }
 
     private void initializeVideoViewport() {
@@ -170,8 +172,9 @@ final class MediaPlaybackController {
         videoImageView.setLayoutY(centerOffset(videoContentPane.getHeight(), bounds.getHeight()));
     }
 
-    void attach(FileView file, String mediaUri, Runnable onPlaybackError) {
+    void attach(FileView file, String mediaUri, int rotationDegrees, Runnable onPlaybackError) {
         stop();
+        videoRotationDegrees = Math.floorMod(rotationDegrees, 360);
         configureUiForMediaType(isAudio.test(file.type()));
 
         EmbeddedMediaPlayer activePlayer = createMediaPlayer();
@@ -179,7 +182,7 @@ final class MediaPlaybackController {
         try {
             activePlayer.videoSurface().set(new ImageViewVideoSurface(videoImageView));
             configurePlayerVolume(activePlayer);
-            attachPlaybackEventHandlers(activePlayer, onPlaybackError);
+            attachPlaybackEventHandlers(activePlayer, file, mediaUri, onPlaybackError);
             if (!activePlayer.media().play(mediaUri)) {
                 throw new IllegalStateException("libVLC rejected media: " + mediaUri);
             }
@@ -226,6 +229,10 @@ final class MediaPlaybackController {
             float rate = Float.parseFloat(cbSpeed.getValue().replace("x", ""));
             if (!activePlayer.controls().setRate(rate)) {
                 log.warn("libVLC rejected playback rate: {}", rate);
+            } else {
+                currentMillis = readCurrentMillis();
+                playbackRate = rate;
+                playbackSampleNanos = System.nanoTime();
             }
         } catch (NumberFormatException e) {
             log.warn("Invalid speed format: {}", cbSpeed.getValue());
@@ -269,6 +276,7 @@ final class MediaPlaybackController {
         videoImageView.setImage(null);
         videoImageView.setLayoutX(0);
         videoImageView.setLayoutY(0);
+        videoRotationDegrees = 0;
         resetPlaybackUi();
         if (seekTooltip != null) {
             seekTooltip.hide();
@@ -279,16 +287,8 @@ final class MediaPlaybackController {
     }
 
     void release() {
+        playbackPositionTimer.stop();
         stop();
-        NativeLog activeNativeLog = nativeLog;
-        nativeLog = null;
-        if (activeNativeLog != null) {
-            try {
-                activeNativeLog.release();
-            } catch (RuntimeException | LinkageError e) {
-                log.warn("Failed to release libVLC native log", e);
-            }
-        }
         MediaPlayerFactory activeFactory = mediaPlayerFactory;
         mediaPlayerFactory = null;
         if (activeFactory != null) {
@@ -306,11 +306,7 @@ final class MediaPlaybackController {
                 Path vlcDirectory = resolveBundledVlcDirectory();
                 configureBundledVlcRuntime(vlcDirectory);
                 mediaPlayerFactory = new MediaPlayerFactory(
-                        (NativeDiscovery) null, "--no-video-title-show", "--verbose=2");
-                nativeLog = new NativeLog(mediaPlayerFactory.getLibVlcInstance().get());
-                nativeLog.setLevel(LogLevel.ERROR);
-                nativeLog.addLogListener((level, module, file, line, name, header, id, message) ->
-                        handleVlcNativeLog(level, module, message));
+                        (NativeDiscovery) null, "--no-video-title-show");
             }
             return mediaPlayerFactory.mediaPlayers().newEmbeddedMediaPlayer();
         } catch (RuntimeException | LinkageError e) {
@@ -326,20 +322,6 @@ final class MediaPlaybackController {
         }
     }
 
-    private void handleVlcNativeLog(LogLevel level, String module, String message) {
-        if (level == LogLevel.ERROR && !isSuppressedVlcError(module, message)) {
-            log.error("VLC_NATIVE_LOG [{}] module={} message={}", level, module, message);
-        }
-    }
-
-    static boolean isSuppressedVlcError(String module, String message) {
-        return (VLC_MAIN_MODULE.equals(module) || module == null)
-                && (NATIVE_LOG_FORMAT_FAILURE.equals(message)
-                        || MISSING_QUIET_OPTION_ERROR.equals(message)
-                        || SET_ON_TOP_ERROR.equals(message)
-                        || BUFFER_DEADLOCK_ERROR.equals(message)
-                        || (message != null && UNSUPPORTED_OPTION_ERROR_PATTERN.matcher(message).matches()));
-    }
 
     private static Path resolveBundledVlcDirectory() {
         return NativeRuntimePathResolver.resolve(
@@ -359,6 +341,14 @@ final class MediaPlaybackController {
     static double centerOffset(double containerSize, double contentSize) {
         return Math.max(0, (containerSize - contentSize) / 2);
     }
+
+    static String orientedDimensions(int width, int height, int rotationDegrees) {
+        int normalizedRotation = Math.floorMod(rotationDegrees, 360);
+        return normalizedRotation == 90 || normalizedRotation == 270
+                ? height + " × " + width
+                : width + " × " + height;
+    }
+
 
     private void configureUiForMediaType(boolean audio) {
         mediaViewWrapper.setVisible(!audio);
@@ -383,7 +373,8 @@ final class MediaPlaybackController {
         updateMuteButton();
     }
 
-    private void attachPlaybackEventHandlers(EmbeddedMediaPlayer activePlayer, Runnable onPlaybackError) {
+    private void attachPlaybackEventHandlers(EmbeddedMediaPlayer activePlayer, FileView file,
+            String mediaUri, Runnable onPlaybackError) {
         activePlayer.events().addMediaPlayerEventListener(new MediaPlayerEventAdapter() {
             @Override
             public void mediaPlayerReady(MediaPlayer player) {
@@ -403,6 +394,9 @@ final class MediaPlaybackController {
                 runOnFxIfActive(activePlayer, () -> {
                     playing = true;
                     playbackEnded = false;
+                    if (playbackSampleNanos == 0) {
+                        playbackSampleNanos = System.nanoTime();
+                    }
                     btnPlayPause.setText("⏸");
                     Long pendingSeekMillis = pendingSeekAfterStartMillis;
                     if (pendingSeekMillis != null) {
@@ -418,6 +412,7 @@ final class MediaPlaybackController {
                     if (!playbackEnded) {
                         playing = false;
                         currentMillis = readCurrentMillis();
+                        playbackSampleNanos = 0;
                         btnPlayPause.setText("▶");
                         renderPlaybackPosition();
                     }
@@ -442,7 +437,7 @@ final class MediaPlaybackController {
             @Override
             public void error(MediaPlayer player) {
                 runOnFxIfActive(activePlayer, () -> {
-                    log.error("libVLC playback error");
+                    log.error("libVLC playback failed. fileName={}, mediaUri={}", file.name(), mediaUri);
                     stop();
                     onPlaybackError.run();
                 });
@@ -459,7 +454,11 @@ final class MediaPlaybackController {
     }
 
     private void handleTimeChanged(long newTime) {
-        currentMillis = clampPlaybackMillis(newTime);
+        long sampleMillis = acceptedPlaybackSampleMillis(newTime);
+        if (sampleMillis < 0) {
+            return;
+        }
+        updatePlaybackSample(sampleMillis);
         if (seekingAwayFromEnd && currentMillis < Math.max(0, totalMillis - END_TOLERANCE_MILLIS)) {
             seekingAwayFromEnd = false;
             playbackEnded = false;
@@ -477,6 +476,8 @@ final class MediaPlaybackController {
         playing = false;
         playbackEnded = true;
         currentMillis = totalMillis;
+        playbackSampleNanos = 0;
+        pendingSeekTargetMillis = null;
         btnPlayPause.setText("▶");
         renderPlaybackPosition();
         onPlaybackTimeChanged.accept(currentMillis / 1000.0);
@@ -491,11 +492,44 @@ final class MediaPlaybackController {
         renderPlaybackPosition();
     }
 
+    private void updatePlaybackSample(long playbackMillis) {
+        currentMillis = clampPlaybackMillis(playbackMillis);
+        playbackSampleNanos = System.nanoTime();
+    }
+
+    private long acceptedPlaybackSampleMillis(long newTime) {
+        Long pendingTargetMillis = pendingSeekTargetMillis;
+        if (pendingTargetMillis != null) {
+            if (!hasReachedSeekTarget(pendingTargetMillis, pendingSeekOriginMillis, newTime)) {
+                return -1;
+            }
+            pendingSeekTargetMillis = null;
+            if (pendingTargetMillis < pendingSeekOriginMillis && newTime < pendingTargetMillis) {
+                newTime = pendingTargetMillis;
+            }
+        }
+        if (!playing && newTime < currentMillis) {
+            return -1;
+        }
+        if (playing && playbackSampleNanos != 0) {
+            long predictedMillis = interpolatePlaybackMillis(
+                    currentMillis, System.nanoTime() - playbackSampleNanos, playbackRate, totalMillis);
+            newTime = Math.max(newTime, predictedMillis);
+        }
+        return clampPlaybackMillis(newTime);
+    }
+
+    private void markSeekPending(long targetMillis, long originMillis) {
+        pendingSeekTargetMillis = targetMillis;
+        pendingSeekOriginMillis = originMillis;
+    }
+
     private void updateDetailDimensions(EmbeddedMediaPlayer activePlayer) {
         try {
             java.awt.Dimension dimensions = activePlayer.video().videoDimension();
             if (dimensions != null && dimensions.width > 0 && dimensions.height > 0) {
-                detailDimension.setText(dimensions.width + " × " + dimensions.height);
+                detailDimension.setText(orientedDimensions(
+                        dimensions.width, dimensions.height, videoRotationDegrees));
             }
         } catch (RuntimeException e) {
             log.debug("Video dimensions are not available yet", e);
@@ -580,6 +614,7 @@ final class MediaPlaybackController {
             return;
         }
         activePlayer.controls().play();
+        updatePlaybackSample(currentMillis);
         playing = true;
         playbackEnded = false;
         btnPlayPause.setText("⏸");
@@ -591,6 +626,7 @@ final class MediaPlaybackController {
         }
         activePlayer.controls().pause();
         currentMillis = readCurrentMillis();
+        playbackSampleNanos = 0;
         playing = false;
         btnPlayPause.setText("▶");
         renderPlaybackPosition();
@@ -601,11 +637,15 @@ final class MediaPlaybackController {
         if (activePlayer == null || totalMillis <= 0) {
             return;
         }
-        boolean wasAtEnd = playbackEnded || isAtEnd();
+        targetMillis = clampPlaybackMillis(targetMillis);
+        long seekOriginMillis = readCurrentMillis();
+        boolean wasAtEnd = playbackEnded
+                || seekOriginMillis >= Math.max(0, totalMillis - END_TOLERANCE_MILLIS);
         seekingAwayFromEnd = wasAtEnd
                 && targetMillis < Math.max(0, totalMillis - END_TOLERANCE_MILLIS);
         playbackEnded = false;
-        currentMillis = targetMillis;
+        markSeekPending(targetMillis, seekOriginMillis);
+        updatePlaybackSample(targetMillis);
         if (wasAtEnd) {
             pendingSeekAfterStartMillis = targetMillis;
             startPlayback(activePlayer);
@@ -620,7 +660,8 @@ final class MediaPlaybackController {
     private void restartPlaybackFromBeginning(EmbeddedMediaPlayer activePlayer) {
         playbackEnded = false;
         seekingAwayFromEnd = true;
-        currentMillis = 0;
+        markSeekPending(0, readCurrentMillis());
+        updatePlaybackSample(0);
         activePlayer.controls().setTime(0);
         activePlayer.controls().play();
         playing = true;
@@ -659,9 +700,12 @@ final class MediaPlaybackController {
         playing = false;
         playbackEnded = false;
         seekingAwayFromEnd = false;
+        playbackRate = 1.0;
         pendingSeekAfterStartMillis = null;
+        pendingSeekTargetMillis = null;
         currentMillis = 0;
         totalMillis = 0;
+        playbackSampleNanos = 0;
         cbSpeed.setValue("1x");
         btnPlayPause.setText("▶");
         videoSlider.setValue(0);
@@ -670,10 +714,22 @@ final class MediaPlaybackController {
     }
 
     private void renderPlaybackPosition() {
+        renderPlaybackPosition(currentMillis);
+    }
+
+    private void renderInterpolatedPlaybackPosition() {
+        if (!playing || sliderDragging || totalMillis <= 0 || playbackSampleNanos == 0) {
+            return;
+        }
+        renderPlaybackPosition(interpolatePlaybackMillis(
+                currentMillis, System.nanoTime() - playbackSampleNanos, playbackRate, totalMillis));
+    }
+
+    private void renderPlaybackPosition(long positionMillis) {
         if (totalMillis > 0) {
-            double progress = Math.clamp((double) currentMillis / totalMillis * 100, 0, 100);
+            double progress = Math.clamp((double) positionMillis / totalMillis * 100, 0, 100);
             videoSlider.setValue(progress);
-            lblVideoTime.setText(formatDuration(currentMillis) + " / " + formatDuration(totalMillis));
+            lblVideoTime.setText(formatDuration(positionMillis) + " / " + formatDuration(totalMillis));
         } else {
             videoSlider.setValue(0);
             lblVideoTime.setText("00:00 / 00:00");
@@ -773,7 +829,7 @@ final class MediaPlaybackController {
         if (totalMillis <= 0) {
             return 0;
         }
-        return Math.clamp(currentMillis + deltaMillis, 0, Math.max(0, totalMillis - 1));
+        return Math.clamp(currentMillis + deltaMillis, 0, maxSeekTargetMillis(totalMillis));
     }
 
     static long sliderTargetMillis(long totalMillis, double sliderValue) {
@@ -781,6 +837,29 @@ final class MediaPlaybackController {
             return 0;
         }
         double percentage = Math.clamp(sliderValue, 0, 100) / 100.0;
-        return Math.round(Math.max(0, totalMillis - 1) * percentage);
+        return Math.round(maxSeekTargetMillis(totalMillis) * percentage);
+    }
+
+    static long maxSeekTargetMillis(long totalMillis) {
+        return Math.max(0, totalMillis);
+    }
+
+    static boolean hasReachedSeekTarget(long targetMillis, long originMillis, long sampleMillis) {
+        if (targetMillis == originMillis) {
+            return true;
+        }
+        return targetMillis > originMillis
+                ? sampleMillis >= targetMillis
+                : sampleMillis <= targetMillis;
+    }
+
+    static long interpolatePlaybackMillis(long playbackMillis, long elapsedNanos,
+            double playbackRate, long totalMillis) {
+        if (totalMillis <= 0) {
+            return Math.max(0, playbackMillis);
+        }
+        double elapsedMillis = Math.max(0, elapsedNanos) / 1_000_000.0;
+        long interpolatedMillis = playbackMillis + Math.round(elapsedMillis * Math.max(0, playbackRate));
+        return Math.clamp(interpolatedMillis, 0, totalMillis);
     }
 }

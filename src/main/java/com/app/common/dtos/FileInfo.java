@@ -6,7 +6,7 @@ import java.util.Set;
  * Parses file names with the following formats:
  * DSJ_{cameraId}_{username}_{yyyyMMdd}_{HHmmss}.ext
  * DCAM_{cameraId}_{username}_{yyyyMMdd}_{HHmmss}.ext
- *
+ * <p>
  * Example:
  * DSJ_000003_000000_20260408_155023.jpg
  * DCAM_000003_000000_20260408_155023.aac
@@ -19,8 +19,8 @@ public record FileInfo(
         String type) {
 
     private static final Set<String> PREFIXES = Set.of("DSJ_", "DCAM_");
-    private static final Set<String> VALID_EXTENSIONS = Set.of("mp4", "mp3", "aac", "wav", "jpg", "jpeg", "png");
-    private static final Set<String> AUDIO_EXTENSIONS = Set.of("aac", "mp3", "wav", "mp4");
+    private static final Set<String> VALID_EXTENSIONS = Set.of("mp4", "m4a", "mp3", "aac", "wav", "jpg", "jpeg", "png");
+    private static final Set<String> AUDIO_EXTENSIONS = Set.of("aac", "m4a", "mp3", "wav", "mp4");
 
     public static FileInfo parse(String fileName) {
         return parse(fileName, 0, null);
@@ -78,6 +78,6 @@ public record FileInfo(
     }
 
     private static boolean isAudioType(String type) {
-        return type != null && "audio".equalsIgnoreCase(type);
+        return "audio".equalsIgnoreCase(type);
     }
 }

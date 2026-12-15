@@ -403,6 +403,7 @@ public class DeviceManagementController {
             if (device.isActive()) {
                 deviceManagementService.deactivate(device.getId());
                 deviceListState.setDeviceActive(device.getCameraId(), false);
+                adminLayoutController.cancelQueuedDeviceSync(device.getCameraId());
                 appNoticeService.showSuccess(I18n.get("device.deactivate.success"));
             } else {
                 deviceManagementService.reactivate(device.getId());

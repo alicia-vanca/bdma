@@ -79,8 +79,6 @@ Function .onInit
   Pop $1
 
   ${If} $0 == 0
-    MessageBox MB_OK|MB_ICONSTOP \
-      "BDMA Setup could not acquire its installer lock. Setup will close to avoid a concurrent installation."
     Abort
   ${EndIf}
 

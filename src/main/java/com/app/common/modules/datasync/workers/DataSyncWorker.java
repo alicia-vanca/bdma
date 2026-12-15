@@ -126,13 +126,17 @@ public class DataSyncWorker implements Runnable {
             String expectedMd5, String failureReason) {
     }
 
-    private record PullResult(boolean succeeded, String failureReason) {
+    private record PullResult(boolean succeeded, String failureReason, long outputSize) {
         private static PullResult success() {
-            return new PullResult(true, null);
+            return new PullResult(true, null, -1L);
+        }
+
+        private static PullResult success(long outputSize) {
+            return new PullResult(true, null, outputSize);
         }
 
         private static PullResult failure(String reason) {
-            return new PullResult(false, reason);
+            return new PullResult(false, reason, -1L);
         }
 
         public boolean isSuccess() {
@@ -145,7 +149,11 @@ public class DataSyncWorker implements Runnable {
     }
 
     private record SyncFileCollection(List<SyncFile> allSyncFiles, List<SyncFile> unsyncedFiles,
-            List<SyncFile> rejectedFiles, int alreadySyncedCount) {
+            List<SyncFile> rejectedFiles, List<SyncFile> queueFiles, int alreadySyncedCount) {
+    }
+
+    private record SyncFileBuckets(List<SyncFile> allSyncFiles, List<SyncFile> unsyncedFiles,
+            List<SyncFile> rejectedFiles, List<SyncFile> queueFiles) {
     }
 
     private static final class RemoteFileState {
@@ -386,7 +394,8 @@ public class DataSyncWorker implements Runnable {
         LookupCache lookupCache = new LookupCache();
         SyncFileCollection fileCollection = collectSyncFiles(syncContext, remoteFilePaths,
                 relativeSyncedPaths,
-                lookupCache);
+                lookupCache,
+                autoDelete);
 
         List<SyncFile> filesToBeProcessed = autoDelete ? fileCollection.allSyncFiles()
                 : fileCollection.unsyncedFiles();
@@ -419,11 +428,11 @@ public class DataSyncWorker implements Runnable {
     private SyncFileCollection collectSyncFiles(SyncContext syncContext,
             List<String> remoteFilePaths,
             Set<String> syncedPaths,
-            LookupCache lookupCache) {
+            LookupCache lookupCache,
+            boolean autoDelete) {
 
-        List<SyncFile> allSyncFiles = new ArrayList<>();
-        List<SyncFile> unsyncedFiles = new ArrayList<>();
-        List<SyncFile> rejectedFiles = new ArrayList<>();
+        SyncFileBuckets files = new SyncFileBuckets(new ArrayList<>(), new ArrayList<>(), new ArrayList<>(),
+                new ArrayList<>());
         Map<String, RemoteFileState> fileStates = new HashMap<>();
         int alreadySyncedCount = 0;
 
@@ -432,32 +441,30 @@ public class DataSyncWorker implements Runnable {
 
         for (String path : remoteFilePaths) {
             RemoteFileState state = fileStates.computeIfAbsent(fileStemKey(path), ignored -> new RemoteFileState());
-            if (hasExtensionIgnoreCase(path, AppConstants.REMOTE_MD5_EXTENSION)) {
+            if (isRemoteMd5Sidecar(path)) {
                 state.sidecarPath = path;
                 for (String pendingMediaPath : state.pendingMediaPaths) {
                     alreadySyncedCount += collectMediaSyncFile(syncContext, syncedPaths, lookupCache,
-                            allSyncFiles, unsyncedFiles, rejectedFiles, hardwareId, driveLetter,
+                            files, autoDelete, driveLetter,
                             pendingMediaPath, state.sidecarPath);
                 }
                 state.pendingMediaPaths.clear();
-                continue;
+            } else {
+                state.hasMedia = true;
+                if (dcamMediaIntegrityService.requiresMd5(path) && state.sidecarPath == null) {
+                    state.pendingMediaPaths.add(path);
+                } else {
+                    alreadySyncedCount += collectMediaSyncFile(syncContext, syncedPaths, lookupCache,
+                            files, autoDelete, driveLetter,
+                            path, state.sidecarPath);
+                }
             }
-
-            state.hasMedia = true;
-            if (dcamMediaIntegrityService.requiresMd5(path) && state.sidecarPath == null) {
-                state.pendingMediaPaths.add(path);
-                continue;
-            }
-
-            alreadySyncedCount += collectMediaSyncFile(syncContext, syncedPaths, lookupCache,
-                    allSyncFiles, unsyncedFiles, rejectedFiles, hardwareId, driveLetter,
-                    path, state.sidecarPath);
         }
 
         for (RemoteFileState state : fileStates.values()) {
             for (String pendingMediaPath : state.pendingMediaPaths) {
                 alreadySyncedCount += collectMediaSyncFile(syncContext, syncedPaths, lookupCache,
-                        allSyncFiles, unsyncedFiles, rejectedFiles, hardwareId, driveLetter,
+                        files, autoDelete, driveLetter,
                         pendingMediaPath, state.sidecarPath);
             }
             if (!state.hasMedia && state.sidecarPath != null) {
@@ -465,47 +472,59 @@ public class DataSyncWorker implements Runnable {
             }
         }
 
-        return new SyncFileCollection(allSyncFiles, unsyncedFiles, rejectedFiles, alreadySyncedCount);
+        return new SyncFileCollection(files.allSyncFiles(), files.unsyncedFiles(), files.rejectedFiles(),
+                files.queueFiles(), alreadySyncedCount);
     }
 
     private int collectMediaSyncFile(SyncContext syncContext, Set<String> syncedPaths, LookupCache lookupCache,
-            List<SyncFile> allSyncFiles, List<SyncFile> unsyncedFiles, List<SyncFile> rejectedFiles,
-            String hardwareId, String driveLetter, String path, String sidecarPath) {
-        SyncFile syncFile = buildSyncFile(path, null, syncContext, lookupCache);
+            SyncFileBuckets files,
+            boolean autoDelete, String driveLetter, String path, String sidecarPath) {
+        SyncFile syncFile = buildSyncFile(path, syncContext, lookupCache);
         if (syncFile == null) {
             return 0;
         }
 
+        boolean alreadySynced = syncedPaths.contains(syncFile.relativeLocalPath());
         if (dcamMediaIntegrityService.requiresMd5(path)) {
-            String expectedMd5 = qualifiedDcamMd5(hardwareId, driveLetter, path, sidecarPath);
+            String expectedMd5 = resolveDcamMd5(syncContext.hardwareId(), driveLetter, path, sidecarPath,
+                    autoDelete && alreadySynced);
             if (expectedMd5 == null) {
-                SyncFile rejectedFile = withFailureReason(syncFile, ERROR_MD5_UNQUALIFIED);
-                rejectedFiles.add(rejectedFile);
-                queueManagerService.addFileToSyncTracker(syncContext.cameraId(),
-                        nonEncFileName(name(rejectedFile.remotePath())), rejectedFile.localPath());
-                queueManagerService.markSyncFileFailed(syncContext.cameraId(), rejectedFile.localPath(),
-                        ERROR_MD5_UNQUALIFIED);
+                SyncFile rejectedFile = withUnqualifiedMd5Failure(syncFile);
+                files.rejectedFiles().add(rejectedFile);
+                files.queueFiles().add(rejectedFile);
                 return 0;
             }
             syncFile = withExpectedMd5(syncFile, expectedMd5);
         }
 
-        allSyncFiles.add(syncFile);
-        queueManagerService.addFileToSyncTracker(syncContext.cameraId(),
-                nonEncFileName(name(syncFile.remotePath())), syncFile.localPath());
-        if (!syncedPaths.contains(syncFile.relativeLocalPath())) {
-            unsyncedFiles.add(syncFile);
+        files.allSyncFiles().add(syncFile);
+        files.queueFiles().add(syncFile);
+        if (!alreadySynced) {
+            files.unsyncedFiles().add(syncFile);
             return 0;
         }
 
-        queueManagerService.markSyncFileCompleted(syncContext.cameraId(), syncFile.localPath());
         return 1;
     }
 
-    private String qualifiedDcamMd5(String hardwareId, String driveLetter, String mediaPath,
-            String sidecarPath) {
+    private void trackPreparedSyncFiles(String cameraId, SyncPreparation preparation) {
+        for (SyncFile file : preparation.fileCollection().queueFiles()) {
+            queueManagerService.addFileToSyncTracker(cameraId,
+                    nonEncFileName(name(file.remotePath())), file.localPath());
+            if (file.failureReason() != null) {
+                queueManagerService.markSyncFileFailed(cameraId, file.localPath(), file.failureReason());
+            } else if (preparation.syncedPaths().contains(file.relativeLocalPath())) {
+                queueManagerService.markSyncFileCompleted(cameraId, file.localPath());
+            }
+        }
+    }
+
+    private String resolveDcamMd5(String hardwareId, String driveLetter, String mediaPath,
+            String sidecarPath, boolean verifyRemote) {
         try {
-            return dcamMediaIntegrityService.qualifiedMd5(hardwareId, mediaPath, sidecarPath, driveLetter);
+            return verifyRemote
+                    ? dcamMediaIntegrityService.qualifiedMd5(hardwareId, mediaPath, sidecarPath, driveLetter)
+                    : dcamMediaIntegrityService.expectedMd5(hardwareId, mediaPath, sidecarPath, driveLetter);
         } catch (DeviceDisconnectedException e) {
             disconnectedDevices.add(hardwareId);
             throw new PreflightException(I18n.get(ERROR_DISCONNECTED));
@@ -523,17 +542,10 @@ public class DataSyncWorker implements Runnable {
         }
     }
 
-    private void deleteRejectedFiles(SyncContext syncContext, List<SyncFile> rejectedFiles) {
-        String driveLetter = driveLetterCache.get(syncContext.hardwareId());
-        for (SyncFile file : rejectedFiles) {
-            remoteMediaCleanupService.deleteRemoteFile(syncContext.hardwareId(), file.remotePath(), driveLetter);
-        }
-    }
-
     // Build SyncFile from remote path, validating user permissions and database
     // references. Size is retrieved later only for unsynced files.
     // Returns null if relative path cannot be determined or validation fails.
-    private SyncFile buildSyncFile(String path, String expectedMd5, SyncContext syncContext, LookupCache lookupCache) {
+    private SyncFile buildSyncFile(String path, SyncContext syncContext, LookupCache lookupCache) {
         String type = extractType(path);
         FileInfo info = FileInfo.parse(name(path), 0, type);
 
@@ -557,7 +569,7 @@ public class DataSyncWorker implements Runnable {
             return null;
         }
 
-        return new SyncFile(path, localPath, relativeLocalPath, info, expectedMd5, null);
+        return new SyncFile(path, localPath, relativeLocalPath, info, null, null);
     }
 
     private SyncFile withExpectedMd5(SyncFile file, String expectedMd5) {
@@ -565,9 +577,9 @@ public class DataSyncWorker implements Runnable {
                 file.failureReason());
     }
 
-    private SyncFile withFailureReason(SyncFile file, String failureReason) {
+    private SyncFile withUnqualifiedMd5Failure(SyncFile file) {
         return new SyncFile(file.remotePath(), file.localPath(), file.relativeLocalPath(), file.info(),
-                file.expectedMd5(), failureReason);
+                file.expectedMd5(), ERROR_MD5_UNQUALIFIED);
     }
 
     private List<String> findFiles(String hardwareId, String root, List<String> types) {
@@ -620,10 +632,11 @@ public class DataSyncWorker implements Runnable {
         return removeExtension(path).toLowerCase(Locale.ROOT);
     }
 
-    private static boolean hasExtensionIgnoreCase(String path, String extension) {
-        int extensionStart = path.length() - extension.length();
+    private static boolean isRemoteMd5Sidecar(String path) {
+        int extensionStart = path.length() - AppConstants.REMOTE_MD5_EXTENSION.length();
         return extensionStart >= 0
-                && path.regionMatches(true, extensionStart, extension, 0, extension.length());
+                && path.regionMatches(true, extensionStart, AppConstants.REMOTE_MD5_EXTENSION, 0,
+                        AppConstants.REMOTE_MD5_EXTENSION.length());
     }
 
     // Extract canonical folder type from any supported remote path layout.
@@ -675,6 +688,7 @@ public class DataSyncWorker implements Runnable {
             }
 
             updateSyncProgress(syncContext.cameraId(), counters);
+            trackPreparedSyncFiles(syncContext.cameraId(), preparedSyncFiles);
             List<SyncFile> failedList = new ArrayList<>();
             boolean shouldRetryFailures = processSyncFiles(syncContext, preparedSyncFiles, failedList, counters);
 
@@ -682,10 +696,6 @@ public class DataSyncWorker implements Runnable {
                 retryFailed(syncContext, preparedSyncFiles, failedList, counters);
             }
             failedList.addAll(preparedSyncFiles.fileCollection().rejectedFiles());
-
-            if (syncContext.autoDelete() && !isDeviceDead(hardwareId)) {
-                deleteRejectedFiles(syncContext, preparedSyncFiles.fileCollection().rejectedFiles());
-            }
 
             // Clean up empty date-folders if both parent and child settings are enabled
             if (syncContext.autoDelete() && syncContext.deleteEmptyDateFolders()
@@ -893,8 +903,10 @@ public class DataSyncWorker implements Runnable {
                 file.expectedMd5());
         if (result.isSuccess()) {
             String nonDriverLetterSyncedPath = FileUtil.stripDriveLetter(file.localPath());
+            FileInfo outputInfo = new FileInfo(file.info().cameraId(), file.info().username(),
+                    file.info().createDate(), result.outputSize(), file.info().type());
             dataSyncService.saveFile(uId, dId, nonEncFileName(name(file.remotePath())), nonDriverLetterSyncedPath,
-                    file.info());
+                    outputInfo);
             syncedPaths.add(file.relativeLocalPath());
             logSyncedFile(file.localPath(), counters.passed + 1, counters.total);
 
@@ -935,8 +947,10 @@ public class DataSyncWorker implements Runnable {
                     sourcePath = decryptPulledEncryptedFile(remotePath, tempPath, decryptedTempPath);
                     cleanupIncompleteFile(tempPath);
                 }
+                long outputSize = Files.size(Path.of(sourcePath));
                 Files.move(Path.of(sourcePath), Path.of(localPath), StandardCopyOption.REPLACE_EXISTING);
                 moveSucceeded = true;
+                return PullResult.success(outputSize);
             }
             return result;
         } catch (AccessDeniedException e) {

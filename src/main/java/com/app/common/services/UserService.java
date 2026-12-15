@@ -1,12 +1,5 @@
 package com.app.common.services;
 
-import java.util.List;
-
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import org.springframework.context.ApplicationEventPublisher;
-import org.springframework.stereotype.Service;
-
 import com.app.common.definitions.AppConstants;
 import com.app.common.definitions.enums.LoginResult;
 import com.app.common.definitions.enums.Role;
@@ -22,6 +15,14 @@ import com.app.common.modules.session.Session;
 import com.app.common.repositories.UserActivationHistoryRepository;
 import com.app.common.repositories.UserRepository;
 import com.app.common.utils.SecurityUtil;
+import java.util.List;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
 public class UserService {
@@ -33,12 +34,18 @@ public class UserService {
     private final DatabaseRecoveryService databaseRecoveryService;
     private final AppNoticeService appNoticeService;
     private final ApplicationEventPublisher eventPublisher;
-
     private final Session session;
+    private final TransactionTemplate transactions;
 
-    public UserService(UserRepository userRepository, UserActivationHistoryRepository activationHistoryRepository,
-            DatabaseRecoveryService databaseRecoveryService, AppNoticeService appNoticeService,
-            ApplicationEventPublisher eventPublisher, Session session) {
+    public UserService(
+            UserRepository userRepository,
+            UserActivationHistoryRepository activationHistoryRepository,
+            DatabaseRecoveryService databaseRecoveryService,
+            AppNoticeService appNoticeService,
+            ApplicationEventPublisher eventPublisher,
+            Session session,
+            TransactionTemplate transactions) {
+        this.transactions = transactions;
         this.userRepository = userRepository;
         this.activationHistoryRepository = activationHistoryRepository;
         this.databaseRecoveryService = databaseRecoveryService;
@@ -156,6 +163,10 @@ public class UserService {
      * @throws UserAlreadyExistsException if username already exists
      */
     public User create(User user) {
+        if (user.getId() != null) {
+            throw new ValidationException("New users cannot have an existing ID");
+        }
+
         if (user.getUsername() == null || user.getUsername().isBlank()) {
             throw new ValidationException("Username is required");
         }
@@ -193,42 +204,20 @@ public class UserService {
     }
 
     /**
-     * Update an existing user. Username cannot be changed. If role is downgraded
-     * from ADMIN,
-     * ensures at least one admin remains in the system.
+     * Change role and optionally password, preserving the stored activation state.
      *
-     * @param user the user with updated fields
-     * @throws ValidationException if validation fails
-     * @throws LastAdminException  if attempting to downgrade the last admin
+     * @throws LastAdminException if the change would remove the last active admin
      */
     public void update(User user) {
-        User old = userRepository.findById(user.getId())
-                .orElseThrow(() -> new RuntimeException("User not found"));
-
-        String username = normalizeUsername(user.getUsername());
-        if (!old.getUsername().equals(username)) {
-            throw new ValidationException("Cannot change username");
-        }
-
         if (user.getRole() == null) {
             throw new ValidationException("Role is required");
         }
 
-        if (old.getRole() == Role.ADMIN && user.getRole() != Role.ADMIN) {
-            long adminCount = userRepository.countByRole(Role.ADMIN);
-            if (adminCount <= 1) {
-                throw new LastAdminException("Cannot change role: this is the last admin account");
-            }
-        }
-
-        old.setRole(user.getRole());
-
-        if (user.getPassword() != null && !user.getPassword().isBlank()) {
-            old.setPassword(SecurityUtil.hash(user.getPassword()));
-        }
-
-        userRepository.save(old);
-        databaseRecoveryService.backupSourceToBackup();
+        String username = normalizeUsername(user.getUsername());
+        String password = user.getPassword();
+        String hash = password == null || password.isBlank() ? null : SecurityUtil.hash(password);
+        userRepository.updateRoleAndPassword(user.getId(), username, user.getRole(), hash);
+        backupAfterCommit();
         log.info("User updated: '{}'", username);
     }
 
@@ -237,8 +226,8 @@ public class UserService {
      * Records the change in activation history.
      *
      * @param userId the ID of the user to deactivate
-     * @throws CannotDeleteSelfException if attempting to deactivate current session
-     *                                   user
+     * @throws CannotDeleteSelfException if attempting to deactivate the current session user
+     * @throws LastAdminException if the target is the last active admin
      */
     public void deactivate(Long userId) {
         if (!session.isAdmin()) {
@@ -250,9 +239,11 @@ public class UserService {
         }
 
         Long currentUserId = session.getCurrentUserId();
-        userRepository.deactivate(userId);
-        activationHistoryRepository.recordChange(userId, false, currentUserId);
-        databaseRecoveryService.backupSourceToBackup();
+        transactions.executeWithoutResult(status -> {
+            userRepository.deactivate(userId);
+            activationHistoryRepository.recordChange(userId, false, currentUserId);
+        });
+        backupAfterCommit();
         log.info("User deactivated: id={} by user={}", userId, currentUserId);
     }
 
@@ -319,9 +310,23 @@ public class UserService {
         log.info("User reactivated: id={} by user={}", userId, currentUserId);
     }
 
+    private void backupAfterCommit() {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            databaseRecoveryService.backupSourceToBackup();
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                databaseRecoveryService.backupSourceToBackup();
+            }
+        });
+    }
+
     private String normalizeUsername(String username) {
-        if (username == null)
+        if (username == null) {
             return null;
+        }
         return username.trim().toLowerCase();
     }
 

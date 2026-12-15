@@ -1,18 +1,16 @@
 package com.app.dev.patchmanager.services;
 
-import java.nio.file.Path;
-import java.util.List;
-import java.util.Objects;
-
-import org.springframework.dao.DataAccessException;
-import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
-
 import com.app.common.exceptions.AppException;
 import com.app.common.models.PatchApplyLog;
 import com.app.common.repositories.PatchApplyLogRepository;
+import com.app.common.services.ActiveAdminGuard;
 import com.app.dev.patchmanager.services.PatchCryptoService.DecryptResult;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Objects;
+import org.springframework.dao.DataAccessException;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
 
 /**
  * Applies encrypted SQL patches and records applied patch IDs.
@@ -27,10 +25,14 @@ public class PatchApplyLogService {
     private final PatchCryptoService cryptoService;
     private final PatchApplyLogRepository applyRecordRepository;
     private final JdbcTemplate jdbcTemplate;
+    private final ActiveAdminGuard adminGuard;
 
-    public PatchApplyLogService(PatchCryptoService cryptoService,
+    public PatchApplyLogService(
+            PatchCryptoService cryptoService,
             PatchApplyLogRepository applyRecordRepository,
-            JdbcTemplate jdbcTemplate) {
+            JdbcTemplate jdbcTemplate,
+            ActiveAdminGuard adminGuard) {
+        this.adminGuard = adminGuard;
         this.cryptoService = cryptoService;
         this.applyRecordRepository = applyRecordRepository;
         this.jdbcTemplate = jdbcTemplate;
@@ -41,8 +43,11 @@ public class PatchApplyLogService {
      *
      * @param encFile encrypted {@code .sql.enc} file
      */
-    @Transactional
     public synchronized void apply(Path encFile) {
+        adminGuard.run(() -> applyInTransaction(encFile));
+    }
+
+    private void applyInTransaction(Path encFile) {
         // Decrypt and validate inside the same monitor as execution so duplicate
         // patch IDs are rejected before any SQL can run.
         DecryptResult result = cryptoService.decryptAndValidate(encFile);

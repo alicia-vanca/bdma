@@ -75,9 +75,10 @@ jobs:
         env:
           LOGGLY_TOKEN: ${{ secrets.LOGGLY_TOKEN }}
           BODYCAM_CRYPTO_PASSWORD: ${{ secrets.BODYCAM_CRYPTO_PASSWORD }}
+          DCAM_CRYPTO_PASSWORD: ${{ secrets.DCAM_CRYPTO_PASSWORD }}
           PATCH_MASTER_KEY: ${{ secrets.PATCH_MASTER_KEY }}
           TOTP_SECRET: ${{ secrets.TOTP_SECRET }}
-        run: ./gradlew clean shadowJar
+        run: ./gradlew clean test shadowJar
 
       - name: Prepare package folder
         run: |
@@ -92,6 +93,7 @@ jobs:
         env:
           LOGGLY_TOKEN: ${{ secrets.LOGGLY_TOKEN }}
           BODYCAM_CRYPTO_PASSWORD: ${{ secrets.BODYCAM_CRYPTO_PASSWORD }}
+          DCAM_CRYPTO_PASSWORD: ${{ secrets.DCAM_CRYPTO_PASSWORD }}
           PATCH_MASTER_KEY: ${{ secrets.PATCH_MASTER_KEY }}
           TOTP_SECRET: ${{ secrets.TOTP_SECRET }}
           APP_UPDATE_GITHUB_TOKEN: ${{ secrets.APP_UPDATE_GITHUB_TOKEN }}
@@ -110,7 +112,7 @@ jobs:
             --dest build\dist `
             --module-path "$modulePath" `
             --add-modules "javafx.base,javafx.graphics,javafx.controls,javafx.fxml,javafx.web,java.sql,java.logging,java.net.http,jdk.httpserver" `
-            --java-options "-DLOGGLY_TOKEN=$env:LOGGLY_TOKEN -DBODYCAM_CRYPTO_PASSWORD=$env:BODYCAM_CRYPTO_PASSWORD -DPATCH_MASTER_KEY=$env:PATCH_MASTER_KEY -DTOTP_SECRET=$env:TOTP_SECRET -DAPP_UPDATE_GITHUB_TOKEN=$env:APP_UPDATE_GITHUB_TOKEN" `
+            --java-options "-DLOGGLY_TOKEN=$env:LOGGLY_TOKEN -DBODYCAM_CRYPTO_PASSWORD=$env:BODYCAM_CRYPTO_PASSWORD -DDCAM_CRYPTO_PASSWORD=$env:DCAM_CRYPTO_PASSWORD -DPATCH_MASTER_KEY=$env:PATCH_MASTER_KEY -DTOTP_SECRET=$env:TOTP_SECRET -DAPP_UPDATE_GITHUB_TOKEN=$env:APP_UPDATE_GITHUB_TOKEN" `
             --jlink-options "--strip-debug --compress=2 --no-header-files --no-man-pages --bind-services"
 
       - name: Locate SignTool
@@ -591,7 +593,7 @@ jobs:
               --key $stableObjectKey `
               --metadata-directive REPLACE `
               --content-type "application/vnd.microsoft.portable-executable" `
-              --cache-control "public, max-age=7200" `
+              --cache-control "no-store, max-age=0, must-revalidate" `
               --metadata "github-upload-id=$uploadId" `
               --endpoint-url $endpoint `
               --output json | Out-Null
@@ -649,7 +651,7 @@ jobs:
           $archives = @($archiveList.Contents) |
             Where-Object { $_.Key -match '^versions/BDMA-[^/]+-Setup\.exe$' } |
             Sort-Object { [DateTimeOffset]$_.LastModified } -Descending
-          $expiredArchives = @($archives | Select-Object -Skip 2)
+          $expiredArchives = @($archives | Select-Object -Skip 10)
 
           foreach ($archive in $expiredArchives) {
             Write-Host "Deleting expired versioned installer: $($archive.Key)"

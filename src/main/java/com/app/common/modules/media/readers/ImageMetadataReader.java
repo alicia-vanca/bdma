@@ -9,6 +9,7 @@ import org.springframework.stereotype.Component;
 
 import com.app.common.modules.media.dtos.GpsCoordinate;
 import com.drew.metadata.Metadata;
+import com.drew.metadata.exif.ExifIFD0Directory;
 import com.drew.metadata.exif.GpsDirectory;
 
 @Component
@@ -28,7 +29,7 @@ public class ImageMetadataReader implements MediaMetadataReader {
             }
 
             com.drew.lang.GeoLocation location = gpsDir.getGeoLocation();
-            if (location == null || location.isZero()) {
+            if (location == null) {
                 return Optional.empty();
             }
 
@@ -37,6 +38,25 @@ public class ImageMetadataReader implements MediaMetadataReader {
         } catch (Exception e) {
             log.warn("Cannot read GPS from image: {}", filePath, e);
             return Optional.empty();
+        }
+    }
+
+    public int readRotationDegrees(Path filePath) {
+        try {
+            Metadata metadata = com.drew.imaging.ImageMetadataReader.readMetadata(filePath.toFile());
+            ExifIFD0Directory exif = metadata.getFirstDirectoryOfType(ExifIFD0Directory.class);
+            if (exif == null || !exif.containsTag(ExifIFD0Directory.TAG_ORIENTATION)) {
+                return 0;
+            }
+            return switch (exif.getInt(ExifIFD0Directory.TAG_ORIENTATION)) {
+                case 3 -> 180;
+                case 6 -> 90;
+                case 8 -> 270;
+                default -> 0;
+            };
+        } catch (Exception e) {
+            log.warn("Cannot read EXIF orientation from image: {}", filePath, e);
+            return 0;
         }
     }
 }

@@ -5,12 +5,8 @@ import com.app.common.definitions.enums.FolderType;
 import com.app.common.definitions.enums.StorageIssueReason;
 import com.app.common.exceptions.DiskFullException;
 import com.app.common.exceptions.DriveUnavailableException;
-import com.app.common.modules.crypto.constants.CryptoConstants;
 import com.app.common.modules.crypto.exceptions.CryptoException;
-import com.app.common.modules.crypto.helpers.KeyDerivationHelper;
-import com.app.common.modules.crypto.helpers.KeyMaterialHelper;
-import com.app.common.modules.crypto.services.AesCtrCryptoService;
-import com.app.common.modules.externalmediadecrypt.callbacks.ProgressCallback;
+import com.app.common.modules.crypto.services.BodycamCryptoService;
 import com.app.common.modules.externalmediadecrypt.services.ExternalMediaDecryptService.DecryptionResult;
 import com.app.common.modules.foldermanager.events.StorageUnavailableEvent;
 import com.app.common.modules.i18n.I18n;
@@ -41,6 +37,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
@@ -62,9 +59,8 @@ public class ExternalMediaDecryptWorker extends Task<List<DecryptionResult>> {
     private static final String ERROR_CANCELLED = "externalMediaDecrypt.error.cancelled";
     private static final String ERROR_INVALID_FILE_FORMAT = "externalMediaDecrypt.invalid.fileFormat";
 
-    private final AesCtrCryptoService aesCtrCryptoService;
+    private final BodycamCryptoService bodycamCryptoService;
     private final ApplicationEventPublisher eventPublisher;
-    private final String password;
     private final List<Path> inputFilePaths;
     private Path outputFolderPath;
     private final ProgressStateUpdater progressStateUpdater;
@@ -80,16 +76,14 @@ public class ExternalMediaDecryptWorker extends Task<List<DecryptionResult>> {
     private Path tempOutputFilePath;
 
     public ExternalMediaDecryptWorker(
-            AesCtrCryptoService aesCtrCryptoService,
+            BodycamCryptoService bodycamCryptoService,
             ApplicationEventPublisher eventPublisher,
-            String password,
             List<Path> inputFilePaths,
             Path outputFolderPath,
             ProgressStateUpdater progressStateUpdater,
             WorkerLifecycleHooks lifecycleHooks) {
-        this.aesCtrCryptoService = aesCtrCryptoService;
+        this.bodycamCryptoService = bodycamCryptoService;
         this.eventPublisher = eventPublisher;
-        this.password = password;
         this.inputFilePaths = List.copyOf(inputFilePaths);
         this.outputFolderPath = outputFolderPath;
         this.progressStateUpdater = progressStateUpdater;
@@ -176,7 +170,7 @@ public class ExternalMediaDecryptWorker extends Task<List<DecryptionResult>> {
         String decryptedFileName = getDecryptedFileName(inputFilePath.toString());
         long fileSize = Files.size(inputFilePath);
         AtomicLong completedBeforeCurrentFile = new AtomicLong(processedBytesGlobal.get());
-        ProgressCallback progressCallback = (processedBytes, totalBytes) -> {
+        BiConsumer<Long, Long> progressCallback = (processedBytes, totalBytes) -> {
             ProgressInfo info = calculateProgress(singleFile, processedBytes, totalBytes,
                     completedBeforeCurrentFile, totalBytesAllFiles);
             updateProgress(info.current(), info.total());
@@ -215,7 +209,7 @@ public class ExternalMediaDecryptWorker extends Task<List<DecryptionResult>> {
 
     private void processEncryptedVideoFile(FileProcessContext context, Path outputPath) throws IOException {
         log.info("Input file is not a readable MP4. Trying decryption: {}", context.inputFilePath());
-        decryptFile(context.inputFilePath(), tempOutputFilePath, configuredPassword(), context.progressCallback(),
+        decryptFile(context.inputFilePath(), tempOutputFilePath, context.progressCallback(),
                 this::isStopRequested);
         if (isStopRequested()) {
             cleanupIncompleteFile(tempOutputFilePath);
@@ -276,32 +270,10 @@ public class ExternalMediaDecryptWorker extends Task<List<DecryptionResult>> {
     private void decryptFile(
             Path encryptedFile,
             Path outputFile,
-            String password,
-            ProgressCallback progressCallback,
+            BiConsumer<Long, Long> progressCallback,
             BooleanSupplier isCancelled) {
-
-        byte[] key = null;
-        byte[] iv = null;
-
-        try {
-            key = KeyDerivationHelper.sha256Password(password);
-            iv = CryptoConstants.fixedZeroIv();
-            aesCtrCryptoService.decrypt(encryptedFile, outputFile, key, iv, progressCallback, isCancelled);
-        } finally {
-            if (key != null) {
-                KeyMaterialHelper.clear(key);
-            }
-            if (iv != null) {
-                KeyMaterialHelper.clear(iv);
-            }
-        }
-    }
-
-    private String configuredPassword() {
-        if (password == null || password.isBlank()) {
-            throw new CryptoException(I18n.get(ERROR_INVALID_CONFIGURATION));
-        }
-        return password;
+        bodycamCryptoService.decryptMediaFile(
+                encryptedFile, outputFile, progressCallback, isCancelled);
     }
 
     private boolean validateOutputFolderWithRecovery(int remainingCount) {
@@ -636,7 +608,7 @@ public class ExternalMediaDecryptWorker extends Task<List<DecryptionResult>> {
     }
 
     private boolean copyAlreadyVideoFile(Path inputFilePath, Path tempPath, Path outputPath, String currentName,
-            int fileIndex, ProgressCallback progressCallback) throws IOException {
+            int fileIndex, BiConsumer<Long, Long> progressCallback) throws IOException {
         Path resolvedOutputPath = resolveOutputPathForContent(outputPath, inputFilePath);
         if (resolvedOutputPath == null) {
             logFileOutcome("Skipped, normal MP4 already exists", fileIndex, inputFilePath);
@@ -657,7 +629,7 @@ public class ExternalMediaDecryptWorker extends Task<List<DecryptionResult>> {
                 }
                 outputStream.write(buffer, 0, bytesRead);
                 copiedBytes += bytesRead;
-                progressCallback.update(copiedBytes, totalBytes);
+                progressCallback.accept(copiedBytes, totalBytes);
             }
         }
         if (isStopRequested()) {
@@ -803,7 +775,10 @@ public class ExternalMediaDecryptWorker extends Task<List<DecryptionResult>> {
     private String cryptoErrorMessage(CryptoException e) {
         String message = e.getMessage();
         if (I18n.get(ERROR_INVALID_FILE_FORMAT).equals(message)
-                || I18n.get(ERROR_INVALID_CONFIGURATION).equals(message)) {
+                || message != null && message.endsWith(" password is not configured.")) {
+            return I18n.get(ERROR_INVALID_CONFIGURATION);
+        }
+        if (I18n.get(ERROR_INVALID_CONFIGURATION).equals(message)) {
             return message;
         }
         return I18n.get(ERROR_DECRYPT_FAILED);
@@ -910,7 +885,7 @@ public class ExternalMediaDecryptWorker extends Task<List<DecryptionResult>> {
             int fileIndex,
             long fileSize,
             AtomicLong processedBytesGlobal,
-            ProgressCallback progressCallback) {
+            BiConsumer<Long, Long> progressCallback) {
     }
 
     private static final class Mp4ScanState {

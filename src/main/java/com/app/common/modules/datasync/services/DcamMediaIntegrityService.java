@@ -48,7 +48,7 @@ public class DcamMediaIntegrityService {
         return deviceMediaLayout.isDcamMediaPath(remotePath) && videoFolder && normalized.endsWith(".mp4");
     }
 
-    public String qualifiedMd5(String hardwareId, String remotePath, String sidecarPath, String driveLetter) {
+    public String expectedMd5(String hardwareId, String remotePath, String sidecarPath, String driveLetter) {
         if (sidecarPath == null || sidecarPath.isBlank()) {
             log.warn("DCAM video excluded: missing MD5 sidecar: {}", remotePath);
             return null;
@@ -60,13 +60,22 @@ public class DcamMediaIntegrityService {
             return null;
         }
 
+        return expected.toLowerCase(Locale.ROOT);
+    }
+
+    public String qualifiedMd5(String hardwareId, String remotePath, String sidecarPath, String driveLetter) {
+        String expected = expectedMd5(hardwareId, remotePath, sidecarPath, driveLetter);
+        if (expected == null) {
+            return null;
+        }
+
         String actual = calculateDigest(hardwareId, remotePath, driveLetter);
         boolean matches = matches(expected, actual);
         if (!matches) {
             log.warn("DCAM video excluded: MD5 mismatch: {}", remotePath);
             return null;
         }
-        return expected.toLowerCase(Locale.ROOT);
+        return expected;
     }
 
     public boolean matchesLocalFile(Path file, String expected) {

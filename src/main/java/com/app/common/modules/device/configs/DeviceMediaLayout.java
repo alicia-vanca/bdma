@@ -15,6 +15,7 @@ public class DeviceMediaLayout {
 
     private final String legacyDeviceDataFolder;
     private final String dcamDeviceDataFolder;
+    private final String dcamPackageName;
     private final String legacyInternalMediaRoot;
     private final String legacyExternalMediaSuffix;
     private final String dcamInternalMediaRoot;
@@ -27,6 +28,7 @@ public class DeviceMediaLayout {
             @Value("${device.validation.alternative-device-data-folder}") String dcamDeviceDataFolder) {
         this.legacyDeviceDataFolder = validateDeviceDataFolder(legacyDeviceDataFolder, "legacy");
         this.dcamDeviceDataFolder = validateDeviceDataFolder(dcamDeviceDataFolder, "DCAM");
+        this.dcamPackageName = extractPackageName(this.dcamDeviceDataFolder);
         this.legacyInternalMediaRoot = normalizeRoot(
                 System.getProperty("app.internal.root", "/storage/emulated/0/DCIM"));
         this.legacyExternalMediaSuffix = suffix(this.legacyDeviceDataFolder, LEGACY_MEDIA_SUFFIX);
@@ -42,6 +44,10 @@ public class DeviceMediaLayout {
 
     public String dcamDeviceDataFolder() {
         return dcamDeviceDataFolder;
+    }
+
+    public String dcamPackageName() {
+        return dcamPackageName;
     }
 
     public String legacyInternalMediaRoot() {
@@ -91,12 +97,17 @@ public class DeviceMediaLayout {
                     label + " device data folder must contain " + ANDROID_DATA_SEGMENT + ": " + path);
         }
 
-        String packageName = normalized.substring(androidDataIndex + ANDROID_DATA_SEGMENT.length());
+        String packageName = extractPackageName(normalized);
         if (packageName.isBlank() || packageName.contains("/")) {
             throw new IllegalArgumentException(
                     label + " device data folder must end with application package: " + path);
         }
         return normalized;
+    }
+
+    private static String extractPackageName(String deviceDataFolder) {
+        int androidDataIndex = indexOfIgnoreCase(deviceDataFolder, ANDROID_DATA_SEGMENT);
+        return deviceDataFolder.substring(androidDataIndex + ANDROID_DATA_SEGMENT.length());
     }
 
     private static String suffix(String deviceDataFolder, String mediaSuffix) {

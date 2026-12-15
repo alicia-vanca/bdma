@@ -385,21 +385,13 @@ public class UserEditFormController {
             return;
         }
 
+        Role role = mode == DialogMode.EDIT ? cbRole.getValue() : user.getRole();
+        User candidate = new User(user.getId(), user.getUsername(), txtPassword.getText(), role, user.isActive());
+        userService.update(candidate);
         if (mode == DialogMode.EDIT) {
-            user.setRole(cbRole.getValue());
-            user.setPassword(txtPassword.getText());
-            userService.update(user);
-            log.info("Updated user '{}'", user.getUsername());
-            return;
+            user.setRole(role);
         }
-
-        User updateCandidate = new User();
-        updateCandidate.setId(user.getId());
-        updateCandidate.setUsername(user.getUsername());
-        updateCandidate.setRole(user.getRole());
-        updateCandidate.setPassword(txtPassword.getText());
-        userService.update(updateCandidate);
-        log.info("Updated password for current user '{}'", user.getUsername());
+        log.info("Updated user '{}'", user.getUsername());
     }
 
     private void runSuccessCallback() {

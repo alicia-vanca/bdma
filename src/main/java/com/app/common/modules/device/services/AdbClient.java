@@ -658,6 +658,26 @@ public class AdbClient {
         }
     }
 
+    public boolean isPackageInstalled(String serial, String packageName) {
+        if (packageName == null || packageName.isBlank()) {
+            return false;
+        }
+
+        try {
+            RunResult result = executeAdbCommand(serial, QUICK_TIMEOUT, ADB_SHELL, "pm", "path", packageName);
+            return result.exitCode() == 0
+                    && result.output().lines()
+                            .map(String::trim)
+                            .anyMatch(line -> line.startsWith("package:"));
+        } catch (DeviceDisconnectedException e) {
+            log.debug("Skip checking package because device is disconnected: {} on {}", packageName, serial);
+            throw e;
+        } catch (Exception e) {
+            log.error("Failed to check package {} on {}", packageName, serial, e);
+            return false;
+        }
+    }
+
     private boolean isAdbDeviceUnavailableOutput(String output) {
         return output.contains(DEVICE_NOT_FOUND_OUTPUT)
                 || output.matches("(?s).*device '[^']+' not found.*")

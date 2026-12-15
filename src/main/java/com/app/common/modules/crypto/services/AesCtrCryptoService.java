@@ -9,6 +9,7 @@ import java.nio.file.Path;
 import java.security.InvalidAlgorithmParameterException;
 import java.security.InvalidKeyException;
 import java.security.NoSuchAlgorithmException;
+import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 
 import javax.crypto.Cipher;
@@ -17,7 +18,6 @@ import javax.crypto.NoSuchPaddingException;
 import javax.crypto.spec.IvParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 
-import com.app.common.modules.externalmediadecrypt.callbacks.ProgressCallback;
 import com.app.common.modules.i18n.I18n;
 import org.springframework.stereotype.Service;
 
@@ -63,7 +63,7 @@ public class AesCtrCryptoService {
             Path outputFile,
             byte[] key,
             byte[] iv,
-            ProgressCallback progressCallback,
+            BiConsumer<Long, Long> progressCallback,
             BooleanSupplier isCancelled) {
 
         validateFileRequest(inputFile, outputFile, key, iv);
@@ -92,7 +92,7 @@ public class AesCtrCryptoService {
                     processedBytes += bytesRead;
 
                     if (progressCallback != null) {
-                        progressCallback.update(processedBytes, totalBytes);
+                        progressCallback.accept(processedBytes, totalBytes);
                     }
                 }
 

@@ -63,6 +63,7 @@ dependencies {
     // Test
     testImplementation 'org.springframework.boot:spring-boot-starter-test'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+    testRuntimeOnly 'org.testfx:openjfx-monocle:21.0.2'
 
     implementation 'com.drewnoakes:metadata-extractor:2.19.0'
     implementation 'com.googlecode.mp4parser:isoparser:1.1.22'
@@ -70,7 +71,13 @@ dependencies {
 
     implementation 'org.kordamp.ikonli:ikonli-javafx:12.4.0'
     implementation 'org.kordamp.ikonli:ikonli-fontawesome6-pack:12.4.0'
+    implementation 'net.java.dev.jna:jna:5.14.0'
+    implementation 'net.java.dev.jna:jna-platform:5.14.0'
     implementation 'uk.co.caprica:vlcj-javafx:1.2.1'
+}
+
+tasks.named('test') {
+    useJUnitPlatform()
 }
 
 application {

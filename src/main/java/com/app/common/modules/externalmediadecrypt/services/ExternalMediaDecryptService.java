@@ -2,7 +2,7 @@ package com.app.common.modules.externalmediadecrypt.services;
 
 import com.app.common.definitions.AppConstants;
 import com.app.common.definitions.enums.FolderType;
-import com.app.common.modules.crypto.services.AesCtrCryptoService;
+import com.app.common.modules.crypto.services.BodycamCryptoService;
 import com.app.common.modules.externalmediadecrypt.workers.ExternalMediaDecryptWorker;
 import com.app.common.modules.foldermanager.events.StorageRecoveryDeferredEvent;
 import com.app.common.modules.foldermanager.events.StorageRestoredEvent;
@@ -16,7 +16,6 @@ import javafx.beans.property.SimpleStringProperty;
 import javafx.concurrent.Task;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
@@ -32,12 +31,11 @@ public class ExternalMediaDecryptService {
 
     private static final Logger log = LoggerFactory.getLogger(ExternalMediaDecryptService.class);
 
-    private final AesCtrCryptoService aesCtrCryptoService;
+    private final BodycamCryptoService bodycamCryptoService;
     private final ApplicationEventPublisher eventPublisher;
     private final Session session;
     private final AppConfigService appConfigService;
     private final UserSettingService userSettingService;
-    private final String password;
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final AtomicReference<Task<List<DecryptionResult>>> currentTask = new AtomicReference<>();
     private final SimpleStringProperty currentFileName = new SimpleStringProperty("");
@@ -47,18 +45,16 @@ public class ExternalMediaDecryptService {
     private final AtomicBoolean shutdownRequested = new AtomicBoolean(false);
 
     public ExternalMediaDecryptService(
-            AesCtrCryptoService aesCtrCryptoService,
+            BodycamCryptoService bodycamCryptoService,
             ApplicationEventPublisher eventPublisher,
             Session session,
             AppConfigService appConfigService,
-            UserSettingService userSettingService,
-            @Value("${bodycam.crypto.password:${BODYCAM_CRYPTO_PASSWORD:}}") String password) {
-        this.aesCtrCryptoService = aesCtrCryptoService;
+            UserSettingService userSettingService) {
+        this.bodycamCryptoService = bodycamCryptoService;
         this.eventPublisher = eventPublisher;
         this.session = session;
         this.appConfigService = appConfigService;
         this.userSettingService = userSettingService;
-        this.password = password;
     }
 
     public boolean isShutdownRequested() {
@@ -216,9 +212,8 @@ public class ExternalMediaDecryptService {
                 this::isShutdownRequested,
                 this::endTask);
         return new ExternalMediaDecryptWorker(
-                aesCtrCryptoService,
+                bodycamCryptoService,
                 eventPublisher,
-                password,
                 inputFilePaths,
                 outputFolderPath,
                 progressStateUpdater,

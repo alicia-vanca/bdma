@@ -1,13 +1,7 @@
 package com.app.dev.patchmanager.controllers;
 
-import java.io.File;
-import java.nio.file.Files;
-
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import org.springframework.stereotype.Component;
-
 import com.app.common.exceptions.AppException;
+import com.app.common.exceptions.LastAdminException;
 import com.app.common.helpers.AlertHelper;
 import com.app.common.helpers.NoticeStackRenderer;
 import com.app.common.models.PatchApplyLog;
@@ -15,7 +9,8 @@ import com.app.common.modules.i18n.I18n;
 import com.app.common.modules.session.Session;
 import com.app.common.services.UserSettingService;
 import com.app.dev.patchmanager.services.PatchApplyLogService;
-
+import java.io.File;
+import java.nio.file.Files;
 import javafx.beans.property.SimpleStringProperty;
 import javafx.collections.FXCollections;
 import javafx.fxml.FXML;
@@ -26,6 +21,9 @@ import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
 import javafx.stage.FileChooser;
 import javafx.stage.Stage;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Component;
 
 @Component
 public class ImportPatchController {
@@ -123,6 +121,9 @@ public class ImportPatchController {
     }
 
     private String toPatchApplyFailureMessage(AppException e) {
+        if (e instanceof LastAdminException) {
+            return I18n.get("user.last.admin.error");
+        }
         String message = e.getMessage();
         if (message != null && message.contains("has already been applied")) {
             return I18n.get("dev.patch.apply.dialog.failure.duplicate");

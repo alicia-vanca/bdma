@@ -1,14 +1,5 @@
 package com.app.admin.usermanagement.controllers;
 
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Objects;
-
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import org.springframework.context.event.EventListener;
-import org.springframework.stereotype.Component;
-
 import com.app.MainApp;
 import com.app.common.definitions.AppConstants;
 import com.app.common.definitions.ViewPaths;
@@ -16,6 +7,7 @@ import com.app.common.definitions.enums.Role;
 import com.app.common.definitions.enums.UserStatus;
 import com.app.common.events.UserAutoCreatedEvent;
 import com.app.common.exceptions.CannotDeleteSelfException;
+import com.app.common.exceptions.LastAdminException;
 import com.app.common.helpers.AlertHelper;
 import com.app.common.helpers.DialogHelper;
 import com.app.common.helpers.ViewLoader;
@@ -25,7 +17,9 @@ import com.app.common.modules.session.Session;
 import com.app.common.services.AppNoticeService;
 import com.app.common.services.UserService;
 import com.app.user.userdetail.controllers.UserInfoController;
-
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
 import javafx.application.Platform;
 import javafx.beans.property.SimpleIntegerProperty;
 import javafx.beans.property.SimpleStringProperty;
@@ -43,6 +37,10 @@ import javafx.scene.control.TableView;
 import javafx.scene.control.TextField;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.StackPane;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.context.event.EventListener;
+import org.springframework.stereotype.Component;
 
 @Component
 public class UserManagementController {
@@ -415,6 +413,8 @@ public class UserManagementController {
             loadData();
         } catch (CannotDeleteSelfException ex) {
             showError(I18n.get("user.deactivate.self.error"));
+        } catch (LastAdminException ex) {
+            showError(I18n.get("user.last.admin.error"));
         } catch (Exception ex) {
             log.error("Failed to toggle active status for user '{}'", user.getUsername(), ex);
             showError(I18n.get("user.toggle.error"));

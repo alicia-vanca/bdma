@@ -82,6 +82,23 @@ public class DeviceSyncQueue {
         deviceMiniStatus.markDone(cameraId);
     }
 
+    public boolean removeQueued(String cameraId) {
+        if (cameraId == null || cameraId.isBlank()) {
+            return false;
+        }
+
+        boolean removed = queue.removeIf(entry -> cameraId.equals(entry.context().cameraId()));
+        if (!removed) {
+            return false;
+        }
+
+        deviceMiniStatus.markCancelled(cameraId);
+        queueManagerService.removeDeviceFromSyncTracker(cameraId);
+        inQueue.remove(cameraId);
+        log.info("Removed queued camera {} from device sync queue", cameraId);
+        return true;
+    }
+
     // Cancel a queued or in-progress sync when the camera disconnects.
     public void remove(String cameraId) {
         if (cameraId == null || cameraId.isBlank()) {

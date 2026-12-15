@@ -1,12 +1,8 @@
 package com.app.common.modules.device.services;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 import com.app.common.modules.device.dtos.DeviceSpec;
 import org.slf4j.Logger;
@@ -31,9 +27,8 @@ public class DeviceValidationService {
 
     private static final Logger log = LoggerFactory.getLogger(DeviceValidationService.class);
     private static final String LOG_TAG = "[DeviceValidation]";
-
-    private static final Pattern ACCOUNT_USER_ID_PATTERN = Pattern
-            .compile("account\\.user_id\\s*=\\s*\"([^\"\\r\\n]*)\"", Pattern.CASE_INSENSITIVE);
+    private static final String DCAM_CONFIG_SUFFIX = "/files/Config/dcam_config.cson";
+    private static final char DOUBLE_QUOTE = (char) 34;
 
     private final AdbClient adbClient;
     private final ModelWhitelistRepository whitelistRepository;
@@ -102,28 +97,37 @@ public class DeviceValidationService {
             return failValidation(adbSerial, props, "Whitelist rule mismatch");
         }
 
-        List<String> missingFiles = findMissingFiles(adbSerial, Set.of(configCsonPath));
-        if (!adbClient.fileExists(adbSerial, deviceMediaLayout.legacyDeviceDataFolder())
-                && !adbClient.fileExists(adbSerial, deviceMediaLayout.dcamDeviceDataFolder())) {
-            missingFiles.add(deviceMediaLayout.legacyDeviceDataFolder() + " or "
-                    + deviceMediaLayout.dcamDeviceDataFolder());
-        }
-        if (!missingFiles.isEmpty()) {
-            return failValidation(adbSerial, props, "Required file not exist: " + String.join(", ", missingFiles));
+        String cameraIdPath;
+        String cameraIdKey;
+        if (adbClient.isPackageInstalled(adbSerial, deviceMediaLayout.dcamPackageName())) {
+            cameraIdPath = deviceMediaLayout.dcamDeviceDataFolder() + DCAM_CONFIG_SUFFIX;
+            cameraIdKey = "serial_number";
+        } else {
+            if (!adbClient.fileExists(adbSerial, deviceMediaLayout.legacyDeviceDataFolder())) {
+                return failValidation(adbSerial,
+                        props,
+                        "Required file does not exist: " + deviceMediaLayout.legacyDeviceDataFolder());
+            }
+            cameraIdPath = configCsonPath;
+            cameraIdKey = "account.user_id";
         }
 
-        String configContent = adbClient.readTextFile(adbSerial, configCsonPath);
+        if (!adbClient.fileExists(adbSerial, cameraIdPath)) {
+            return failValidation(adbSerial, props, "Required file does not exist: " + cameraIdPath);
+        }
+
+        String configContent = adbClient.readTextFile(adbSerial, cameraIdPath);
 
         if (configContent == null || configContent.isBlank()) {
             return failValidation(adbSerial,
                     props,
-                    "cameraId not exist in file: config missing or unreadable " + configCsonPath);
+                    "cameraId does not exist in file: config missing or unreadable " + cameraIdPath);
         }
-        String cameraId = extractAccountUserId(configContent);
+        String cameraId = extractConfigValue(configContent, cameraIdKey);
         if (cameraId.isBlank()) {
             return failValidation(adbSerial,
                     props,
-                    "cameraId not exist in file: account.user_id is blank or invalid " + configCsonPath);
+                    "cameraId does not exist in file: " + cameraIdKey + " is blank or invalid " + cameraIdPath);
         }
 
         ModelWhitelist whitelist = matchedWhitelist.get();
@@ -221,23 +225,22 @@ public class DeviceValidationService {
         return sanitizeValue(props.get(key));
     }
 
-    private List<String> findMissingFiles(String adbSerial, Set<String> requiredFiles) {
-        List<String> missing = new ArrayList<>();
-        for (String path : requiredFiles) {
-            if (!adbClient.fileExists(adbSerial, path)) {
-                missing.add(path);
-            }
-        }
-        return missing;
-    }
-
-    private String extractAccountUserId(String configContent) {
+    private String extractConfigValue(String configContent, String key) {
         if (configContent == null || configContent.isBlank()) {
             return "";
         }
-        Matcher matcher = ACCOUNT_USER_ID_PATTERN.matcher(configContent);
-        if (matcher.find()) {
-            return sanitizeValue(matcher.group(1));
+        for (String line : configContent.lines().toList()) {
+            int separator = line.indexOf('=');
+            if (separator >= 0 && line.substring(0, separator).trim().equalsIgnoreCase(key)) {
+                String value = line.substring(separator + 1).trim();
+                if (value.isEmpty() || value.charAt(0) != DOUBLE_QUOTE) {
+                    continue;
+                }
+                int closingQuote = value.indexOf(DOUBLE_QUOTE, 1);
+                if (closingQuote > 0) {
+                    return sanitizeValue(value.substring(1, closingQuote));
+                }
+            }
         }
         return "";
     }

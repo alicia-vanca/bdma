@@ -208,6 +208,7 @@ public class MediaViewerController {
   private int currentIndex;
   private double zoomFactor = 1.0;
   private double rotation = 0;
+  private int imageMetadataRotationDegrees = 0;
   private boolean fitMode = true;
   private boolean userResized = false;
   private MediaPlaybackController playbackController;
@@ -374,18 +375,19 @@ public class MediaViewerController {
     executor.submit(() -> {
       try {
         Path absolutePath = resolveMediaPath(file);
+        int exifRotationDegrees = mediaMetadataService.readImageRotationDegrees(absolutePath);
         String uri = absolutePath.toUri().toString();
         Image img = new Image(uri, true);
         AtomicBoolean completionHandled = new AtomicBoolean();
 
         img.progressProperty().addListener((obs, o, n) -> {
           if (n.doubleValue() >= 1.0 && completionHandled.compareAndSet(false, true)) {
-            Platform.runLater(() -> onImageReady(img, file, absolutePath));
+            Platform.runLater(() -> onImageReady(img, file, absolutePath, exifRotationDegrees));
           }
         });
 
         if (img.getProgress() >= 1.0 && completionHandled.compareAndSet(false, true)) {
-          Platform.runLater(() -> onImageReady(img, file, absolutePath));
+          Platform.runLater(() -> onImageReady(img, file, absolutePath, exifRotationDegrees));
         }
 
       } catch (Exception e) {
@@ -396,7 +398,8 @@ public class MediaViewerController {
     });
   }
 
-  private void onImageReady(Image img, FileView file, Path absolutePath) {
+  private void onImageReady(Image img, FileView file, Path absolutePath,
+      int exifRotationDegrees) {
     if (isNotCurrentRequestedFile(file)) {
       log.debug("Ignoring stale image load. completedFile={}, requestedFile={}", file.name(),
           requestedFile != null ? requestedFile.name() : "—");
@@ -406,6 +409,8 @@ public class MediaViewerController {
       showError(I18n.get("media.viewer.error.image.display", file.name()));
       return;
     }
+    imageMetadataRotationDegrees = exifRotationDegrees;
+    rotation = exifRotationDegrees;
     imageView.setImage(img);
     showImagePane();
     updateStatusBar(file, img);
@@ -422,7 +427,9 @@ public class MediaViewerController {
     executor.submit(() -> {
       try {
         Path absolutePath = resolveMediaPath(file);
-        loadVideoInternal(file, absolutePath);
+        int videoRotationDegrees = mediaViewerService.isAudio(file.type())
+            ? 0 : mediaMetadataService.readVideoRotationDegrees(absolutePath);
+        loadVideoInternal(file, absolutePath, videoRotationDegrees);
       } catch (Exception e) {
         log.error("Failed to load video: {}", file.syncedPath(), e);
         Platform.runLater(
@@ -431,7 +438,7 @@ public class MediaViewerController {
     });
   }
 
-  private void loadVideoInternal(FileView file, Path absolutePath) {
+  private void loadVideoInternal(FileView file, Path absolutePath, int videoRotationDegrees) {
     Platform.runLater(() -> {
       if (isNotCurrentRequestedFile(file)) {
         log.debug("Ignoring stale video load.");
@@ -439,7 +446,7 @@ public class MediaViewerController {
       }
       try {
         loadGpsTimeline(file, absolutePath);
-        playbackController.attach(file, absolutePath.toUri().toString(),
+        playbackController.attach(file, absolutePath.toUri().toString(), videoRotationDegrees,
             () -> showError(I18n.get("media.viewer.error.video.playback", file.name())));
         showVideoPane();
         updateVideoStatusBar(file);
@@ -745,6 +752,7 @@ public class MediaViewerController {
 
   private void resetTransform() {
     rotation = 0;
+    imageMetadataRotationDegrees = 0;
     zoomFactor = 1.0;
     fitMode = true;
     imageView.getTransforms().clear();
@@ -755,7 +763,8 @@ public class MediaViewerController {
     lblFileName.setText(file.name());
     lblFileSize.setText(MediaDetailsPanelHelper.formatSize(file.fileSize()));
     if (img != null) {
-      lblDimension.setText((int) img.getWidth() + " × " + (int) img.getHeight());
+      lblDimension.setText(MediaPlaybackController.orientedDimensions(
+          (int) img.getWidth(), (int) img.getHeight(), imageMetadataRotationDegrees));
     }
     lblZoom.setText("Fit");
   }
@@ -880,8 +889,10 @@ public class MediaViewerController {
   private void prepareDetailPanel(FileView file, Image img) {
     this.currentFile = file;
     detailsPanel.updateDetails(file);
-    detailsPanel.setDimension(
-        img != null ? (int) img.getWidth() + " × " + (int) img.getHeight() : "—");
+    detailsPanel.setDimension(img != null
+        ? MediaPlaybackController.orientedDimensions(
+            (int) img.getWidth(), (int) img.getHeight(), imageMetadataRotationDegrees)
+        : "—");
     updateBookmarkUI(file);
   }
 
