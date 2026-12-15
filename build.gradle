@@ -78,6 +78,13 @@ dependencies {
 
 tasks.named('test') {
     useJUnitPlatform()
+
+    afterSuite { suite, result ->
+        if (suite.parent == null) {
+            logger.lifecycle("${result.testCount} tests | ${result.successfulTestCount} PASS | " +
+                    "${result.failedTestCount} FAIL | ${result.skippedTestCount} SKIP")
+        }
+    }
 }
 
 application {
